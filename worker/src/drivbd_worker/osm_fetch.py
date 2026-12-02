@@ -9,6 +9,14 @@ from shapely.geometry import LineString, Point, Polygon
 from drivbd_worker.geometry import ProjectedRegion, wgs84_to_local
 
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+OVERPASS_MIRRORS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
+OVERPASS_HEADERS = {
+    "User-Agent": "DrivBD/0.1 (+https://github.com/mrshibly/DriveBD)",
+    "Accept": "application/json",
+}
 
 
 @dataclass
@@ -50,15 +58,25 @@ def _load_or_fetch_overpass(
         return json.loads(cache_file.read_text(encoding="utf-8"))
 
     query = _build_overpass_query(bbox_wgs84)
-    own_client = client is None
-    http = client or httpx.Client(timeout=90.0)
-    try:
-        resp = http.post(OVERPASS_URL, data={"data": query})
+    if client is not None:
+        resp = client.post(OVERPASS_URL, data={"data": query}, headers=OVERPASS_HEADERS)
         resp.raise_for_status()
         raw = resp.json()
-    finally:
-        if own_client:
-            http.close()
+    else:
+        last_exc: Exception | None = None
+        raw = {}
+        with httpx.Client(timeout=90.0, headers=OVERPASS_HEADERS, follow_redirects=True) as http:
+            for endpoint in OVERPASS_MIRRORS:
+                try:
+                    resp = http.post(endpoint, data={"data": query})
+                    resp.raise_for_status()
+                    raw = resp.json()
+                    last_exc = None
+                    break
+                except (httpx.HTTPError, ValueError) as exc:
+                    last_exc = exc
+        if last_exc is not None:
+            raise last_exc
 
     cache_file.write_text(json.dumps(raw), encoding="utf-8")
     return raw
