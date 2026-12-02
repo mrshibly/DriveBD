@@ -57,8 +57,8 @@ export interface CreateJobRequest {
   map_name: string;
   mode: JobMode;
   corridor_half_width_m: number;
-  geometry_json: JobGeometry;
-  options_json: BuildOptionsPayload;
+  geometry: JobGeometry;
+  options: BuildOptionsPayload;
   terrain_source: 'copernicus_glo30';
   game_target: 'beamng';
 }
@@ -112,9 +112,22 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try {
-      const data = (await res.json()) as { detail?: string; message?: string };
-      if (data.detail) message = data.detail;
-      else if (data.message) message = data.message;
+      const data = (await res.json()) as {
+        detail?: string | Array<{ msg?: string; loc?: Array<string | number> }>;
+        message?: string;
+      };
+      if (typeof data.detail === 'string') {
+        message = data.detail;
+      } else if (Array.isArray(data.detail)) {
+        message = data.detail
+          .map((d) => {
+            const loc = Array.isArray(d.loc) ? d.loc.slice(1).join('.') : '';
+            return loc ? `${loc}: ${d.msg ?? 'Invalid value'}` : (d.msg ?? 'Validation error');
+          })
+          .join('; ');
+      } else if (data.message) {
+        message = data.message;
+      }
     } catch {
       // Ignore parse errors
     }

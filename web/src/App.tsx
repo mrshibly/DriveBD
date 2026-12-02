@@ -159,7 +159,7 @@ export const App: React.FC = () => {
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const geometry_json =
+      const geometry =
         mode === 'road'
           ? { type: 'LineString' as const, coordinates: coords }
           : { type: 'Polygon' as const, coordinates: [[...coords, coords[0]]] };
@@ -168,8 +168,8 @@ export const App: React.FC = () => {
         map_name: mapName,
         mode,
         corridor_half_width_m: halfWidthM,
-        geometry_json,
-        options_json: options,
+        geometry,
+        options,
         terrain_source: 'copernicus_glo30',
         game_target: 'beamng',
       });
