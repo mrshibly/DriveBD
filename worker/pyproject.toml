@@ -16,6 +16,8 @@ dependencies = [
     "scipy>=1.12",
     "osmnx>=1.9",
     "trimesh>=4.0",
+    "pycollada>=0.8",
+    "mapbox-earcut>=1.0",
     "Pillow>=10.2",
     "httpx>=0.27",
 ]
