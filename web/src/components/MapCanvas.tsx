@@ -38,6 +38,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const [mapError, setMapError] = React.useState<string | null>(null);
   const coordsRef = useRef<Coord[]>(coords);
   const onCoordsChangeRef = useRef(onCoordsChange);
 
@@ -60,32 +61,38 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
-    const map = new maplibregl.Map({
-      container: containerRef.current,
-      center: DHAKA_CENTER,
-      zoom: 12,
-      attributionControl: false,
-      style: {
-        version: 8,
-        sources: {
-          osm: {
-            type: 'raster',
-            tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-            tileSize: 256,
-            attribution: 'OpenStreetMap contributors',
+    let map: maplibregl.Map;
+    try {
+      map = new maplibregl.Map({
+        container: containerRef.current,
+        center: DHAKA_CENTER,
+        zoom: 12,
+        attributionControl: false,
+        style: {
+          version: 8,
+          sources: {
+            osm: {
+              type: 'raster',
+              tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+              tileSize: 256,
+              attribution: 'OpenStreetMap contributors',
+            },
           },
+          layers: [
+            {
+              id: 'osm-tiles',
+              type: 'raster',
+              source: 'osm',
+              minzoom: 0,
+              maxzoom: 19,
+            },
+          ],
         },
-        layers: [
-          {
-            id: 'osm-tiles',
-            type: 'raster',
-            source: 'osm',
-            minzoom: 0,
-            maxzoom: 19,
-          },
-        ],
-      },
-    });
+      });
+    } catch (err) {
+      setMapError(err instanceof Error ? err.message : 'Map failed to initialize (WebGL required).');
+      return;
+    }
 
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
 
@@ -318,6 +325,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
       <div className="map-wrapper">
         <div ref={containerRef} className="map-canvas" />
+        {mapError && (
+          <div className="inline-error" style={{ padding: '1rem' }}>
+            {mapError}
+          </div>
+        )}
         <div className="map-attribution">{t.osmAttribution}</div>
       </div>
     </section>
