@@ -62,13 +62,11 @@ export const AuthBar: React.FC<AuthBarProps> = ({ t, user, onAuthChange }) => {
     }
   };
 
-  const handleGooglePlaceholder = async () => {
-    const clientId = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-      ?.VITE_GOOGLE_CLIENT_ID;
-    if (!clientId) {
-      setInfo(t.googlePlaceholderNotice);
-      return;
-    }
+  const googleClientId = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ?.VITE_GOOGLE_CLIENT_ID;
+
+  const handleGoogleSignIn = async () => {
+    if (!googleClientId) return;
     const idToken = window.prompt('Google ID Token');
     if (!idToken) return;
     setBusy(true);
@@ -147,14 +145,16 @@ export const AuthBar: React.FC<AuthBarProps> = ({ t, user, onAuthChange }) => {
           <LogIn size={14} />
           <span>{t.sendMagicLink}</span>
         </button>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={handleGooglePlaceholder}
-          disabled={busy}
-        >
-          <span>{t.googleSignIn}</span>
-        </button>
+        {googleClientId && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={handleGoogleSignIn}
+            disabled={busy}
+          >
+            <span>{t.googleSignIn}</span>
+          </button>
+        )}
       </form>
 
       {awaitingToken && (
