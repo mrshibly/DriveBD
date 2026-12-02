@@ -175,7 +175,8 @@ export async function createJob(payload: CreateJobRequest): Promise<Job> {
 }
 
 export async function listJobs(): Promise<Job[]> {
-  return apiFetch<Job[]>('/jobs');
+  const data = await apiFetch<Job[] | { jobs?: Job[] }>('/jobs');
+  return Array.isArray(data) ? data : (data.jobs ?? []);
 }
 
 export async function getJob(id: string): Promise<Job> {
@@ -232,5 +233,41 @@ export async function submitReport(payload: {
 }
 
 export async function listCurated(): Promise<CuratedMapItem[]> {
-  return apiFetch<CuratedMapItem[]>('/curated');
+  const data = await apiFetch<
+    | CuratedMapItem[]
+    | {
+        maps?: Array<{
+          id: string;
+          name: string;
+          map_name: string;
+          mode: JobMode;
+          corridor_half_width_m: number;
+          description?: string;
+          description_en?: string;
+          description_bn?: string;
+          coordinates?: Coord[];
+          geometry?: { type?: string; coordinates?: Coord[] | Coord[][] };
+        }>;
+      }
+  >('/curated');
+  if (Array.isArray(data)) return data;
+  return (data.maps ?? []).map((item) => {
+    let coords: Coord[] = item.coordinates ?? [];
+    if (coords.length === 0 && item.geometry?.coordinates) {
+      coords =
+        item.geometry.type === 'Polygon'
+          ? ((item.geometry.coordinates as Coord[][])[0] ?? [])
+          : (item.geometry.coordinates as Coord[]);
+    }
+    return {
+      id: item.id,
+      name: item.name,
+      map_name: item.map_name,
+      mode: item.mode,
+      corridor_half_width_m: item.corridor_half_width_m,
+      coordinates: coords,
+      description_en: item.description_en ?? item.description ?? '',
+      description_bn: item.description_bn ?? item.description ?? '',
+    };
+  });
 }
