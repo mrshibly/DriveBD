@@ -23,7 +23,7 @@ def main() -> None:
 
     spec = BuildJobSpec.model_validate(json.loads(args.job.read_text(encoding="utf-8")))
     region = prepare_region(spec)
-    osm = fetch_osm_bundle(region, cache_dir=args.out / "cache")
+    osm = fetch_osm_bundle(region, cache_dir=args.out / "cache" / spec.map_name)
     grid = build_terrain_grid(region, dem_tif_path=args.dem, out_png_path=args.out / "heightmap.png")
     roads = process_roads(osm.roads, grid)
     level_dir = export_beamng_level(spec, region, grid, roads, osm.buildings, out_root=args.out)

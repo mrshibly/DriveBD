@@ -2,6 +2,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+import pytest
 import rasterio
 from rasterio.transform import from_bounds
 
@@ -85,4 +86,87 @@ def test_build_terrain_grid_reprojects_synthetic_geotiff(tmp_path: Path):
     # Out-of-bounds sampling clamps cleanly without raising
     clamped = sample_elevation_m(grid, 1e6, -1e6)
     assert grid.min_height_m <= clamped <= grid.max_height_m
+
+
+def test_build_terrain_grid_asymmetric_region_fits_without_clamping(tmp_path: Path):
+    spec = BuildJobSpec(
+        map_name="dhaka_l_shape",
+        mode="area",
+        geometry={
+            "type": "Polygon",
+            "coordinates": [
+                [
+                    [90.400, 23.750],
+                    [90.420, 23.750],
+                    [90.420, 23.752],
+                    [90.402, 23.752],
+                    [90.402, 23.770],
+                    [90.400, 23.770],
+                    [90.400, 23.750],
+                ]
+            ],
+        },
+    )
+    region = prepare_region(spec)
+    grid = build_terrain_grid(region, dem_tif_path=None, out_png_path=tmp_path / "hm.png", size_px=512)
+
+    minx, miny, maxx, maxy = region.region_utm.bounds
+    expected_half_span = max(abs(minx), abs(maxx), abs(miny), abs(maxy), 256.0)
+    half_grid_m = (grid.size_px * grid.meters_per_pixel) / 2.0
+
+    assert half_grid_m == pytest.approx(expected_half_span)
+    for x, y in region.region_utm.exterior.coords:
+        assert -half_grid_m <= x <= half_grid_m
+        assert -half_grid_m <= y <= half_grid_m
+
+
+def test_build_terrain_grid_handles_nodata_and_partial_dem_coverage(tmp_path: Path):
+    spec = BuildJobSpec(
+        map_name="dhaka_partial_dem",
+        mode="road",
+        geometry={"type": "LineString", "coordinates": [[90.400, 23.750], [90.410, 23.755]]},
+    )
+    region = prepare_region(spec)
+
+    min_lon, min_lat, max_lon, max_lat = region.bbox_wgs84
+    # Partial coverage + nodata=-9999.0: GeoTIFF covers part of the region and its left half is nodata.
+    w, s, e, n = min_lon, min_lat - 0.002, max_lon + 0.002, max_lat + 0.002
+    width, height = 64, 64
+    dem_data = np.full((height, width), 25.0, dtype=np.float32)
+    dem_data[:, : width // 2] = -9999.0
+
+    dem_tif = tmp_path / "partial_nodata.tif"
+    transform = from_bounds(w, s, e, n, width, height)
+    with rasterio.open(
+        dem_tif,
+        "w",
+        driver="GTiff",
+        height=height,
+        width=width,
+        count=1,
+        dtype="float32",
+        crs="EPSG:4326",
+        transform=transform,
+        nodata=-9999.0,
+    ) as dst:
+        dst.write(dem_data, 1)
+
+    grid = build_terrain_grid(region, dem_tif_path=dem_tif, out_png_path=tmp_path / "hm.png", size_px=256)
+
+    assert np.all(np.isfinite(grid.elevations_m))
+    assert grid.min_height_m == pytest.approx(25.0, abs=0.1)
+    assert float(np.max(grid.elevations_m)) == pytest.approx(25.0, abs=0.1)
+
+
+def test_build_terrain_grid_raises_when_explicit_dem_missing(tmp_path: Path):
+    spec = BuildJobSpec(
+        map_name="dhaka_missing_dem",
+        mode="road",
+        geometry={"type": "LineString", "coordinates": [[90.400, 23.750], [90.410, 23.755]]},
+    )
+    region = prepare_region(spec)
+    missing_dem = tmp_path / "does_not_exist.tif"
+
+    with pytest.raises(FileNotFoundError, match="DEM file not found"):
+        build_terrain_grid(region, dem_tif_path=missing_dem, out_png_path=tmp_path / "hm.png")
 

@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image
 import rasterio
 from rasterio.warp import Resampling, reproject
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 from drivbd_worker.geometry import ProjectedRegion
 
@@ -30,11 +30,14 @@ def build_terrain_grid(
 ) -> TerrainGrid:
     """Resample a DEM GeoTIFF (or flat 8 m fallback) onto a square grid and write 16-bit PNG."""
     minx, miny, maxx, maxy = region.region_utm.bounds
-    span_m = max(maxx - minx, maxy - miny, 512.0)
+    half_span = max(abs(minx), abs(maxx), abs(miny), abs(maxy), 256.0)
+    span_m = 2.0 * half_span
     meters_per_pixel = span_m / size_px
 
-    if dem_tif_path and dem_tif_path.exists():
-        dst = np.zeros((size_px, size_px), dtype=np.float32)
+    if dem_tif_path is not None:
+        if not dem_tif_path.exists():
+            raise FileNotFoundError(f"DEM file not found: {dem_tif_path}")
+        dst = np.full((size_px, size_px), np.nan, dtype=np.float32)
         ox, oy = region.origin_utm
         dst_transform = rasterio.transform.from_origin(
             ox - span_m / 2.0, oy + span_m / 2.0, meters_per_pixel, meters_per_pixel
@@ -45,11 +48,20 @@ def build_terrain_grid(
                 destination=dst,
                 src_transform=src.transform,
                 src_crs=src.crs,
+                src_nodata=src.nodata,
                 dst_transform=dst_transform,
                 dst_crs=f"EPSG:{region.utm_epsg}",
+                dst_nodata=np.nan,
                 resampling=Resampling.bilinear,
             )
-        elev = gaussian_filter(dst, sigma=1.2)
+        invalid = ~np.isfinite(dst)
+        if np.all(invalid):
+            elev = np.full((size_px, size_px), 8.0, dtype=np.float32)
+        else:
+            if np.any(invalid):
+                indices = distance_transform_edt(invalid, return_distances=False, return_indices=True)
+                dst = dst[tuple(indices)]
+            elev = gaussian_filter(dst, sigma=1.2)
     else:
         # Dhaka baseline ~8m ASL when no DEM tile is supplied in offline tests
         elev = np.full((size_px, size_px), 8.0, dtype=np.float32)

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from drivbd_worker.config import BuildJobSpec
-from drivbd_worker.dem_fetch import TerrainGrid
+from drivbd_worker.dem_fetch import TerrainGrid, sample_elevation_m
 from drivbd_worker.geometry import ProjectedRegion
 from drivbd_worker.mesh_generator import export_buildings_dae
 from drivbd_worker.road_processor import ProcessedRoad
@@ -40,7 +40,7 @@ def export_beamng_level(
             "name": "thePlayer",
             "class": "SpawnSphere",
             "__parent": "MissionGroup",
-            "position": [0.0, 0.0, float(grid.min_height_m + 2.0)],
+            "position": [0.0, 0.0, float(sample_elevation_m(grid, 0.0, 0.0) + 2.0)],
             "radius": 5,
         }
     ]

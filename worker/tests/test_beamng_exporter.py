@@ -5,13 +5,14 @@ import sys
 from types import SimpleNamespace
 import zipfile
 
+import numpy as np
 import pytest
 from shapely.geometry import LineString, Polygon
 
 from drivbd_worker.beamng_exporter import export_beamng_level
 import drivbd_worker.cli as cli_mod
 from drivbd_worker.config import BuildJobSpec, BuildOptions
-from drivbd_worker.dem_fetch import build_terrain_grid
+from drivbd_worker.dem_fetch import TerrainGrid, build_terrain_grid, sample_elevation_m
 from drivbd_worker.geometry import prepare_region
 from drivbd_worker.osm_fetch import OsmBundle
 from drivbd_worker.packager import ZipSizeLimitError, package_level_zip
@@ -113,6 +114,34 @@ def test_export_beamng_level_skips_buildings_when_disabled(tmp_path: Path):
     assert not (level_dir / "art" / "buildings.dae").exists()
 
 
+def test_export_beamng_level_spawn_sphere_uses_origin_elevation(tmp_path: Path):
+    spec = BuildJobSpec(
+        map_name="dhaka_sloped_spawn",
+        mode="road",
+        geometry={"type": "LineString", "coordinates": [[90.400, 23.750], [90.405, 23.752]]},
+    )
+    region = prepare_region(spec)
+    size_px = 64
+    ramp = np.linspace(5.0, 45.0, size_px, dtype=np.float32)
+    elevations = np.tile(ramp, (size_px, 1))
+    grid = TerrainGrid(
+        elevations_m=elevations,
+        size_px=size_px,
+        meters_per_pixel=10.0,
+        min_height_m=5.0,
+        max_height_m=45.0,
+    )
+
+    level_dir = export_beamng_level(spec, region, grid, roads=[], buildings=[], out_root=tmp_path)
+    items_file = level_dir / "main" / "MissionGroup" / "items.level.json"
+    items = [json.loads(line) for line in items_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    spawn = next(item for item in items if item["class"] == "SpawnSphere")
+
+    expected_z = sample_elevation_m(grid, 0.0, 0.0) + 2.0
+    assert spawn["position"] == [0.0, 0.0, pytest.approx(expected_z)]
+    assert spawn["position"][2] != pytest.approx(grid.min_height_m + 2.0)
+
+
 def test_package_level_zip_raises_on_size_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     import drivbd_worker.packager as packager_mod
 
@@ -164,10 +193,20 @@ def test_cli_main_builds_zip_end_to_end(tmp_path: Path, monkeypatch: pytest.Monk
         barriers=[],
         water=[],
     )
-    monkeypatch.setattr(cli_mod, "fetch_osm_bundle", lambda region, cache_dir: fake_bundle)
+    seen_cache_dirs: list[Path] = []
+
+    def fake_fetch_osm_bundle(region, cache_dir):
+        del region
+        seen_cache_dirs.append(cache_dir)
+        return fake_bundle
+
+    monkeypatch.setattr(cli_mod, "fetch_osm_bundle", fake_fetch_osm_bundle)
     monkeypatch.setattr(sys, "argv", ["drivbd-build", "--job", str(job_path), "--out", str(out_dir)])
 
     cli_mod.main()
+
+    assert seen_cache_dirs == [out_dir / "cache" / "cli_e2e_map"]
+    assert seen_cache_dirs[0].name == "cli_e2e_map"
 
     captured = capsys.readouterr()
     zip_path = out_dir / "cli_e2e_map.zip"
