@@ -206,8 +206,11 @@ export function getJobDownloadUrl(id: string): string {
 
 export async function downloadJobZip(id: string, mapName: string): Promise<void> {
   const token = getStoredToken();
-  const res = await fetch(getJobDownloadUrl(id), {
-    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  const meta = await apiFetch<{ download_url: string }>(`/jobs/${id}/download`);
+  const isRemote = meta.download_url.startsWith('http');
+  const targetUrl = isRemote ? meta.download_url : `${API_BASE_URL}/jobs/${id}/file`;
+  const res = await fetch(targetUrl, {
+    headers: !isRemote && token ? { Authorization: `Bearer ${token}` } : undefined,
   });
   if (!res.ok) {
     throw new Error(`Download failed (${res.status})`);
