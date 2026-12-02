@@ -43,7 +43,17 @@ def create_app(
     app.state.storage = storage or StorageService(cfg)
     app.state.notifications = notifications or NotificationService(cfg)
 
-    origins = list(dict.fromkeys([cfg.frontend_url, "http://localhost:3000"]))
+    origins = list(
+        dict.fromkeys(
+            [
+                cfg.frontend_url,
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+            ]
+        )
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
