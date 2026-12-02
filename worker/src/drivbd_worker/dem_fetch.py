@@ -1,14 +1,19 @@
 """Copernicus GLO-30 DEM resampler and 16-bit BeamNG heightmap writer."""
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
+import httpx
 import numpy as np
 from PIL import Image
 import rasterio
+from rasterio.merge import merge as rasterio_merge
 from rasterio.warp import Resampling, reproject
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 from drivbd_worker.geometry import ProjectedRegion
+
+_COPERNICUS_BASE_URL = "https://copernicus-dem-30m.s3.amazonaws.com"
 
 
 @dataclass(frozen=True)
@@ -90,4 +95,76 @@ def sample_elevation_m(grid: TerrainGrid, x: float, y: float) -> float:
     col = int(np.clip((x + half_span) / grid.meters_per_pixel, 0, grid.size_px - 1))
     row = int(np.clip((half_span - y) / grid.meters_per_pixel, 0, grid.size_px - 1))
     return float(grid.elevations_m[row, col])
+
+
+def _copernicus_tile_name(lat: int, lon: int) -> str:
+    """Format the 1x1 degree Copernicus GLO-30 COG tile identifier."""
+    ns = f"N{lat:02d}" if lat >= 0 else f"S{abs(lat):02d}"
+    ew = f"E{lon:03d}" if lon >= 0 else f"W{abs(lon):03d}"
+    return f"Copernicus_DSM_COG_10_{ns}_00_{ew}_00_DEM"
+
+
+def download_copernicus_dem(
+    region: ProjectedRegion,
+    cache_dir: Path,
+    client: httpx.Client | None = None,
+    allow_fallback: bool = True,
+) -> Path | None:
+    """Download and cache Copernicus GLO-30 1x1 deg DEM tile(s) covering region.bbox_wgs84."""
+    min_lon, min_lat, max_lon, max_lat = region.bbox_wgs84
+    lat_min, lat_max = math.floor(min_lat), math.floor(max_lat)
+    lon_min, lon_max = math.floor(min_lon), math.floor(max_lon)
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tile_coords = [
+        (lat, lon)
+        for lat in range(lat_min, lat_max + 1)
+        for lon in range(lon_min, lon_max + 1)
+    ]
+
+    tile_paths: list[Path] = []
+    own_client = client is None
+    http = client or httpx.Client(timeout=60.0, follow_redirects=True)
+    try:
+        for lat, lon in tile_coords:
+            tile_name = _copernicus_tile_name(lat, lon)
+            tile_path = cache_dir / f"{tile_name}.tif"
+            if not tile_path.exists() or tile_path.stat().st_size == 0:
+                url = f"{_COPERNICUS_BASE_URL}/{tile_name}/{tile_name}.tif"
+                try:
+                    resp = http.get(url)
+                    resp.raise_for_status()
+                except httpx.HTTPError:
+                    if allow_fallback:
+                        return None
+                    raise
+                tile_path.write_bytes(resp.content)
+            tile_paths.append(tile_path)
+    finally:
+        if own_client:
+            http.close()
+
+    if len(tile_paths) == 1:
+        return tile_paths[0]
+
+    merged_path = cache_dir / f"copernicus_merged_{lat_min}_{lat_max}_{lon_min}_{lon_max}.tif"
+    if not merged_path.exists():
+        datasets = [rasterio.open(p) for p in tile_paths]
+        try:
+            mosaic, out_transform = rasterio_merge(datasets)
+            out_meta = datasets[0].meta.copy()
+            out_meta.update(
+                {
+                    "driver": "GTiff",
+                    "height": mosaic.shape[1],
+                    "width": mosaic.shape[2],
+                    "transform": out_transform,
+                }
+            )
+            with rasterio.open(merged_path, "w", **out_meta) as dst:
+                dst.write(mosaic)
+        finally:
+            for ds in datasets:
+                ds.close()
+    return merged_path
 

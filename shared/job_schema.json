@@ -1,0 +1,16 @@
+{
+  "limits": {
+    "max_road_length_km": 15.0,
+    "max_area_km2": 36.0,
+    "min_corridor_half_width_m": 100,
+    "max_corridor_half_width_m": 500,
+    "default_corridor_half_width_m": 300,
+    "builds_per_user_per_day": 2,
+    "max_concurrent_builds": 2,
+    "map_retention_days": 30,
+    "max_zip_bytes": 524288000,
+    "max_report_screenshots": 4
+  },
+  "map_name_pattern": "^[A-Za-z0-9_]{3,40}$"
+}
+

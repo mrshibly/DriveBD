@@ -201,6 +201,7 @@ def test_cli_main_builds_zip_end_to_end(tmp_path: Path, monkeypatch: pytest.Monk
         return fake_bundle
 
     monkeypatch.setattr(cli_mod, "fetch_osm_bundle", fake_fetch_osm_bundle)
+    monkeypatch.setattr(cli_mod, "download_copernicus_dem", lambda region, cache_dir: None)
     monkeypatch.setattr(sys, "argv", ["drivbd-build", "--job", str(job_path), "--out", str(out_dir)])
 
     cli_mod.main()
@@ -217,4 +218,66 @@ def test_cli_main_builds_zip_end_to_end(tmp_path: Path, monkeypatch: pytest.Monk
         assert "levels/cli_e2e_map/info.json" in names
         assert "levels/cli_e2e_map/main/MissionGroup/items.level.json" in names
         assert "levels/cli_e2e_map/art/buildings.dae" in names
+        assert "levels/cli_e2e_map/art/terrain/heightmap.png" in names
+
+
+def test_export_beamng_level_emits_terrain_block_attributions_and_all_props(tmp_path: Path):
+    spec = BuildJobSpec(
+        map_name="dhaka_full_props",
+        mode="road",
+        geometry={"type": "LineString", "coordinates": [[90.400, 23.750], [90.405, 23.752]]},
+    )
+    region = prepare_region(spec)
+    hm_path = tmp_path / "hm.png"
+    grid = build_terrain_grid(region, dem_tif_path=None, out_png_path=hm_path, size_px=128)
+    roads = [
+        ProcessedRoad(
+            id=1,
+            highway="trunk",
+            width_m=14.0,
+            lanes=4,
+            speed_kph=70,
+            surface="asphalt",
+            is_bridge=True,
+            points_3d=[(0.0, 0.0, 9.5), (60.0, 0.0, 9.5), (120.0, 0.0, 9.5)],
+        )
+    ]
+    buildings = [
+        {
+            "id": 2,
+            "geom": Polygon([(20, 20), (30, 20), (30, 30), (20, 30), (20, 20)]),
+            "tags": {"building": "yes"},
+        }
+    ]
+    level_dir = export_beamng_level(
+        spec,
+        region,
+        grid,
+        roads=roads,
+        buildings=buildings,
+        out_root=tmp_path,
+        tree_points=[(-20.0, -20.0), (40.0, 40.0)],
+        heightmap_path=hm_path,
+    )
+
+    info = json.loads((level_dir / "info.json").read_text(encoding="utf-8"))
+    assert "(ODbL)" in info["authors"]
+    assert "(CC BY 4.0)" in info["authors"]
+    assert (level_dir / "art" / "terrain" / "heightmap.png").exists()
+
+    items_file = level_dir / "main" / "MissionGroup" / "items.level.json"
+    items = [json.loads(line) for line in items_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    terrain = next(item for item in items if item["class"] == "TerrainBlock")
+    assert terrain["terrainFile"] == f"levels/{spec.map_name}/art/terrain/heightmap.png"
+    assert terrain["baseTextureSize"] == 128
+
+    ts_names = {item["name"] for item in items if item["class"] == "TSStatic"}
+    assert ts_names == {
+        "drivbd_buildings",
+        "drivbd_trees",
+        "drivbd_guardrails",
+        "drivbd_street_lights",
+        "drivbd_utility_poles",
+        "drivbd_road_markings",
+    }
 

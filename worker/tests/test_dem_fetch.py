@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import httpx
 import numpy as np
 from PIL import Image
 import pytest
@@ -7,7 +8,12 @@ import rasterio
 from rasterio.transform import from_bounds
 
 from drivbd_worker.config import BuildJobSpec
-from drivbd_worker.dem_fetch import TerrainGrid, build_terrain_grid, sample_elevation_m
+from drivbd_worker.dem_fetch import (
+    TerrainGrid,
+    build_terrain_grid,
+    download_copernicus_dem,
+    sample_elevation_m,
+)
 from drivbd_worker.geometry import prepare_region
 
 
@@ -169,4 +175,92 @@ def test_build_terrain_grid_raises_when_explicit_dem_missing(tmp_path: Path):
 
     with pytest.raises(FileNotFoundError, match="DEM file not found"):
         build_terrain_grid(region, dem_tif_path=missing_dem, out_png_path=tmp_path / "hm.png")
+
+
+def _make_geotiff_bytes(tmp_path: Path, name: str, bounds: tuple[float, float, float, float], val: float) -> bytes:
+    path = tmp_path / name
+    w, s, e, n = bounds
+    data = np.full((16, 16), val, dtype=np.float32)
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=16,
+        width=16,
+        count=1,
+        dtype="float32",
+        crs="EPSG:4326",
+        transform=from_bounds(w, s, e, n, 16, 16),
+    ) as dst:
+        dst.write(data, 1)
+    return path.read_bytes()
+
+
+def test_download_copernicus_dem_caches_single_tile(tmp_path: Path):
+    spec = BuildJobSpec(
+        map_name="dhaka_copernicus_single",
+        mode="road",
+        geometry={"type": "LineString", "coordinates": [[90.400, 23.750], [90.410, 23.755]]},
+    )
+    region = prepare_region(spec)
+    tif_bytes = _make_geotiff_bytes(tmp_path, "src.tif", (90.0, 23.0, 91.0, 24.0), 12.0)
+
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, content=tif_bytes)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    cache_dir = tmp_path / "dem_cache"
+
+    path1 = download_copernicus_dem(region, cache_dir, client=client)
+    path2 = download_copernicus_dem(region, cache_dir, client=client)
+
+    assert path1 is not None and path1.exists()
+    assert path1 == path2
+    assert "Copernicus_DSM_COG_10_N23_00_E090_00_DEM" in path1.name
+    assert len(calls) == 1
+
+
+def test_download_copernicus_dem_merges_multiple_tiles(tmp_path: Path):
+    spec = BuildJobSpec(
+        map_name="dhaka_copernicus_multi",
+        mode="road",
+        geometry={"type": "LineString", "coordinates": [[89.995, 23.750], [90.005, 23.755]]},
+    )
+    region = prepare_region(spec)
+    tile_w = _make_geotiff_bytes(tmp_path, "w.tif", (89.0, 23.0, 90.0, 24.0), 10.0)
+    tile_e = _make_geotiff_bytes(tmp_path, "e.tif", (90.0, 23.0, 91.0, 24.0), 20.0)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "E089_00" in url:
+            return httpx.Response(200, content=tile_w)
+        if "E090_00" in url:
+            return httpx.Response(200, content=tile_e)
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    merged = download_copernicus_dem(region, tmp_path / "dem_cache", client=client)
+
+    assert merged is not None and merged.exists()
+    assert "merged" in merged.name
+    with rasterio.open(merged) as ds:
+        assert ds.bounds.left <= 89.1
+        assert ds.bounds.right >= 90.9
+
+
+def test_download_copernicus_dem_fallback_and_raise(tmp_path: Path):
+    spec = BuildJobSpec(
+        map_name="dhaka_copernicus_404",
+        mode="road",
+        geometry={"type": "LineString", "coordinates": [[90.400, 23.750], [90.410, 23.755]]},
+    )
+    region = prepare_region(spec)
+    client = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(404)))
+
+    assert download_copernicus_dem(region, tmp_path / "c1", client=client, allow_fallback=True) is None
+    with pytest.raises(httpx.HTTPStatusError):
+        download_copernicus_dem(region, tmp_path / "c2", client=client, allow_fallback=False)
 
