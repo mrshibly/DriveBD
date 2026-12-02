@@ -1,0 +1,88 @@
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+import rasterio
+from rasterio.transform import from_bounds
+
+from drivbd_worker.config import BuildJobSpec
+from drivbd_worker.dem_fetch import TerrainGrid, build_terrain_grid, sample_elevation_m
+from drivbd_worker.geometry import prepare_region
+
+
+def test_build_flat_fallback_heightmap_when_no_dem_provided(tmp_path: Path):
+    spec = BuildJobSpec(
+        map_name="dhaka_flat",
+        mode="road",
+        geometry={"type": "LineString", "coordinates": [[90.400, 23.750], [90.410, 23.755]]},
+    )
+    region = prepare_region(spec)
+    out_png = tmp_path / "heightmap.png"
+    grid = build_terrain_grid(region, dem_tif_path=None, out_png_path=out_png, size_px=512)
+
+    assert isinstance(grid, TerrainGrid)
+    assert out_png.exists()
+    img = Image.open(out_png)
+    assert img.size == (512, 512)
+    assert img.mode == "I;16"
+    arr = np.array(img)
+    assert arr.dtype == np.uint16
+    assert grid.elevations_m.shape == (512, 512)
+    elev = sample_elevation_m(grid, 0.0, 0.0)
+    assert 0.0 <= elev <= 100.0
+    assert elev == 8.0
+
+
+def test_build_terrain_grid_reprojects_synthetic_geotiff(tmp_path: Path):
+    spec = BuildJobSpec(
+        map_name="dhaka_dem",
+        mode="road",
+        geometry={"type": "LineString", "coordinates": [[90.400, 23.750], [90.410, 23.755]]},
+    )
+    region = prepare_region(spec)
+
+    # Create a synthetic WGS84 GeoTIFF covering well beyond the projected square bounds,
+    # with elevation ramping monotonically from 10m (west) to 50m (east).
+    min_lon, min_lat, max_lon, max_lat = region.bbox_wgs84
+    pad = 0.03
+    w, s, e, n = min_lon - pad, min_lat - pad, max_lon + pad, max_lat + pad
+    width, height = 128, 128
+    ramp_x = np.linspace(10.0, 50.0, width, dtype=np.float32)
+    dem_data = np.tile(ramp_x, (height, 1))
+
+    dem_tif = tmp_path / "synthetic_dem.tif"
+    transform = from_bounds(w, s, e, n, width, height)
+    with rasterio.open(
+        dem_tif,
+        "w",
+        driver="GTiff",
+        height=height,
+        width=width,
+        count=1,
+        dtype="float32",
+        crs="EPSG:4326",
+        transform=transform,
+    ) as dst:
+        dst.write(dem_data, 1)
+
+    out_png = tmp_path / "nested" / "heightmap.png"
+    grid = build_terrain_grid(region, dem_tif_path=dem_tif, out_png_path=out_png, size_px=512)
+
+    assert out_png.exists()
+    img = Image.open(out_png)
+    assert img.size == (512, 512)
+    png_arr = np.array(img)
+    assert png_arr.max() > png_arr.min()
+
+    assert grid.elevations_m.shape == (512, 512)
+    assert 10.0 <= grid.min_height_m < grid.max_height_m <= 55.0
+
+    west_elev = sample_elevation_m(grid, -250.0, 0.0)
+    mid_elev = sample_elevation_m(grid, 0.0, 0.0)
+    east_elev = sample_elevation_m(grid, 250.0, 0.0)
+    assert west_elev < mid_elev < east_elev
+
+    # Out-of-bounds sampling clamps cleanly without raising
+    clamped = sample_elevation_m(grid, 1e6, -1e6)
+    assert grid.min_height_m <= clamped <= grid.max_height_m
+
